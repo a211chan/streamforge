@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.py[cod]
+config.toml
+*.db*
+media/
+logs/
+data/
+docs/
+tests/
+tools/
+deploy/

@@ -1,0 +1,102 @@
+# 配布物を作り、実際に「送出して止める」まで確かめる。
+#   - Windows: exe（PyInstaller のフォルダ一式）を zip にする
+#   - Linux:   Docker イメージ
+# v で始まるタグを push したときだけ、GitHub Releases と GHCR に公開する。
+name: package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    permissions:
+      contents: write          # タグのときに Releases へ添付する
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r packaging/requirements-build.txt
+      - name: Build exe
+        run: pyinstaller --noconfirm packaging/streamforge.spec
+      - name: Add config example and license
+        shell: pwsh
+        run: |
+          Copy-Item config.example.toml dist/StreamForge/
+          Copy-Item LICENSE dist/StreamForge/
+      # 確認用の FFmpeg。配布物には含めない
+      - name: Install FFmpeg (for smoke test only)
+        run: choco install ffmpeg -y --no-progress
+      - name: Smoke test (start and stop a stream)
+        shell: pwsh
+        run: |
+          $env:STREAMFORGE_DATA_DIR = "$env:RUNNER_TEMP\sfdata"
+          $env:STREAMFORGE_PORT = "8080"
+          $p = Start-Process -FilePath dist\StreamForge\StreamForge.exe -PassThru -NoNewWindow `
+                 -RedirectStandardOutput "$env:RUNNER_TEMP\sf.out" -RedirectStandardError "$env:RUNNER_TEMP\sf.err"
+          python tools/smoke_e2e.py --base-url http://127.0.0.1:8080
+          $code = $LASTEXITCODE
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) {
+            Write-Host "--- exe stdout ---"; Get-Content "$env:RUNNER_TEMP\sf.out" -Tail 50 -ErrorAction SilentlyContinue
+            Write-Host "--- exe stderr ---"; Get-Content "$env:RUNNER_TEMP\sf.err" -Tail 50 -ErrorAction SilentlyContinue
+            exit $code
+          }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/StreamForge -DestinationPath StreamForge-windows-x64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: StreamForge-windows-x64
+          path: StreamForge-windows-x64.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --generate-notes }
+          gh release upload $env:GITHUB_REF_NAME StreamForge-windows-x64.zip --clobber
+
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # タグのときに GHCR へ push する
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build image
+        run: docker build -t streamforge:ci .
+      - name: FFmpeg in the image supports SRT and RTMP
+        run: |
+          docker run --rm --entrypoint ffmpeg streamforge:ci -hide_banner -protocols > protocols.txt
+          grep -qw srt protocols.txt
+          grep -qw rtmp protocols.txt
+      - name: Smoke test (start and stop a stream)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          docker run -d --name sf --network host -e STREAMFORGE_PORT=18080 streamforge:ci
+          python3 tools/smoke_e2e.py --base-url http://127.0.0.1:18080 || { docker logs sf | tail -50; exit 1; }
+          docker rm -f sf
+      - name: Push to GHCR
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag streamforge:ci "$image:${GITHUB_REF_NAME}"
+          docker tag streamforge:ci "$image:latest"
+          docker push "$image:${GITHUB_REF_NAME}"
+          docker push "$image:latest"

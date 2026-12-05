@@ -163,7 +163,7 @@ def _apply_runtime_support(res) -> None:
         res.supported = False
         res.reason = (
             "FFmpeg に WHIP muxer がありません。DTLSを張るため openssl 等を有効にした"
-            "ビルドが必要です（brew install homebrew-ffmpeg/ffmpeg/ffmpeg --with-openssl@3）"
+            f"ビルドが必要です（{capabilities.whip_ffmpeg_hint()}）"
         )
 
 
