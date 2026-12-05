@@ -75,13 +75,21 @@ URLさえあれば動きます。
 
 ## 動作環境
 
-- **macOS (Apple Silicon)** — 開発・運用中の環境
-- **Linux** — 移植予定（P5）。OS固有の前提をコードに持ち込まない方針で設計しています
-- **FFmpeg** — `libsrt` / `libfreetype`(drawtext) / `openssl`(WHIP) が有効なビルド
+| OS | 形態 | 状態 |
+|---|---|---|
+| **macOS (Apple Silicon)** | ソースから起動 | 開発・運用中の環境 |
+| **Windows 11** | exe（zip）／ソースから起動 | CI で「送出して止める」まで確認 |
+| **Linux** | Docker イメージ／ソースから起動 | CI で「送出して止める」まで確認 |
+
+- **Python** — 3.13（exe と Docker では不要）
+- **FFmpeg** — `libsrt` / `libfreetype`(drawtext) / `openssl`(WHIP) が有効なビルド。**exe には同梱しません**（社内の公式ビルドなどに差し替えやすくするため）
 
 ```bash
 ffmpeg -hide_banner -protocols | grep -wE 'srt|rtmp' && ffmpeg -hide_banner -filters | grep -w drawtext && ffmpeg -hide_banner -muxers | grep -w whip
 ```
+
+Windows の確認は PowerShell で `ffmpeg -hide_banner -protocols | Select-String -Pattern '\bsrt\b'` のように行います。
+WHIP muxer は FFmpeg 8.0 以降にしかありません。Docker イメージに入っている Debian の FFmpeg（7.1）では WHIP を使えません。
 
 macOS で3つとも揃えるには、tap 版を openssl 付きでビルドします（1〜2分）。
 
@@ -94,19 +102,62 @@ brew reinstall homebrew-ffmpeg/ffmpeg/ffmpeg --with-openssl@3
 
 ## セットアップ
 
+### Windows 11（exe）
+
+1. [Releases](https://github.com/a211chan/streamforge/releases) から `StreamForge-windows-x64.zip` を取得して展開する
+2. FFmpeg を用意し、PATH に通すか、`config.example.toml` を `config.toml` にコピーして `[ffmpeg] path` に `ffmpeg.exe` の絶対パスを書く（`config.toml` は `StreamForge.exe` と同じフォルダに置く）
+3. `StreamForge.exe` を起動し、ブラウザで `http://127.0.0.1:8080` を開く
+
+コンソール画面がログを兼ねます。止めるときは Ctrl+C か画面を閉じます。
+署名していないため、初回は SmartScreen の警告が出ます（「詳細情報」→「実行」）。
+
+ログオン時に自動起動する場合（タスクスケジューラ）：
+
+```powershell
+schtasks /Create /SC ONLOGON /TN StreamForge /TR "C:\Tools\StreamForge\StreamForge.exe"
+```
+
+### Linux（Docker）
+
+```bash
+docker build -t streamforge .
+docker run -d --name streamforge --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v streamforge-data:/data streamforge
+```
+
+**認証がないので `-p 127.0.0.1:...` のまま使ってください。** 送出先の DB・鍵・ログは `/data` に入ります。
+イメージには Debian の FFmpeg（SRT / RTMP 対応、WHIP 非対応）が入っています。手持ちの FFmpeg に差し替える場合：
+
+```bash
+docker run -d ... -v /opt/ffmpeg/bin/ffmpeg:/opt/ffmpeg:ro -e STREAMFORGE_FFMPEG=/opt/ffmpeg streamforge
+```
+
+FFmpeg を入れずにイメージを作るときは `docker build --build-arg WITH_FFMPEG=0 ...` です。
+
+### ソースから（macOS / Linux / Windows）
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp config.example.toml config.toml   # 既定のままで良ければ省略可
 ./run.sh
 ```
 
+Windows（PowerShell）：
+
+```powershell
+py -3.13 -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+.\run.ps1
+```
+
 ブラウザで `http://127.0.0.1:8080` を開き、配信先URLを貼って「送出開始」。
 
-常駐させる場合（macOS / launchd。ログイン時に自動起動し、落ちても起こし直す）：
+常駐させる場合：
 
-```bash
-./deploy/install-launchagent.sh
-```
+| OS | 方法 |
+|---|---|
+| macOS | `./deploy/install-launchagent.sh`（launchd。ログイン時に自動起動し、落ちても起こし直す） |
+| Linux | `deploy/streamforge.service`（systemd のユーザーサービス。手順はファイル先頭） |
+| Windows | 上記のタスクスケジューラ |
 
 受信側が手元に無いときは、FFmpeg 自身を受け口にできます。
 
@@ -123,6 +174,18 @@ WHIP の受け口には [mediamtx](https://github.com/bluenviron/mediamtx) が�
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
+CI（GitHub Actions）では、ubuntu / windows / macos でテストを回し、Windows exe と Docker イメージを作って
+`tools/smoke_e2e.py`（ローカルの SRT リスナーへ送出して止める）まで通します。
+
+### 配布物の公開
+
+`v` で始まるタグを push すると、Windows の zip が GitHub Releases に、Docker イメージが
+`ghcr.io/a211chan/streamforge` に公開されます。
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
 ## 設定（`config.toml`）
 
 | 項目 | 既定 | 備考 |
@@ -133,6 +196,16 @@ WHIP の受け口には [mediamtx](https://github.com/bluenviron/mediamtx) が�
 | `job.default_duration_sec` | `7200` | 自動停止までの秒数。**`0` で無期限** |
 | `overlay.font_path` | 自動検出 | 空なら同梱→OS標準の順に探す |
 | `overlay.ntp_server` | `time.apple.com` | 時刻同期の確認先 |
+
+設定ファイルは、ソースならリポジトリ直下、exe なら `StreamForge.exe` の隣の `config.toml` です。
+次の環境変数があれば、`config.toml` より優先します（Docker ではこれだけで足ります）。
+
+| 環境変数 | 上書きする項目 |
+|---|---|
+| `STREAMFORGE_CONFIG` | 設定ファイルのパス |
+| `STREAMFORGE_HOST` / `STREAMFORGE_PORT` | `server.host` / `server.port` |
+| `STREAMFORGE_FFMPEG` | `ffmpeg.path` |
+| `STREAMFORGE_DATA_DIR` | `paths.data_dir`（`media` / `logs` もその下になる） |
 
 ### 見た目（シーン）
 
@@ -191,7 +264,7 @@ theme.css のコメントと一対一。片方だけ変えるとテストが落�
 | P2 | テンプレート自動保存 | ✅ |
 | P3 | オーバーレイ（時計・設定の焼き込み） | ✅ |
 | P4 | ソース3種と運用性（自動再接続・エラー翻訳） | ✅ |
-| P5 | **Linux移植** | — |
+| P5 | Linux / Windows 対応（exe・Docker・3OSのCI） | ✅ |
 | P6 | WebRTC (WHIP) | ✅ |
 
 ## 実測して分かったこと
