@@ -48,8 +48,12 @@ jobs:
                  -RedirectStandardOutput "$env:RUNNER_TEMP\sf.out" -RedirectStandardError "$env:RUNNER_TEMP\sf.err"
           python tools/smoke_e2e.py --base-url http://127.0.0.1:8080
           $code = $LASTEXITCODE
-          Stop-Process -Id $p.Id -Force
-          if ($code -ne 0) { Get-Content "$env:RUNNER_TEMP\sf.err" -Tail 50; exit $code }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) {
+            Write-Host "--- exe stdout ---"; Get-Content "$env:RUNNER_TEMP\sf.out" -Tail 50 -ErrorAction SilentlyContinue
+            Write-Host "--- exe stderr ---"; Get-Content "$env:RUNNER_TEMP\sf.err" -Tail 50 -ErrorAction SilentlyContinue
+            exit $code
+          }
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path dist/StreamForge -DestinationPath StreamForge-windows-x64.zip

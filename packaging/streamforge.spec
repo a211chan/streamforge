@@ -28,7 +28,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    # UTF-8 モード。open() の既定エンコーディングを OS のロケールに依らず UTF-8 にする
+    [("X utf8_mode=1", None, "OPTION")],
     exclude_binaries=True,
     name="StreamForge",
     console=True,          # ログを見せ、Ctrl+C で止められるようにする
