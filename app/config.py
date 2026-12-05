@@ -6,12 +6,20 @@ OS固有のパスをコードに埋めないため、パスはすべてここを
 
 from __future__ import annotations
 
+import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = REPO_ROOT / "config.toml"
+
+# exe（PyInstaller）で動いているときは、同梱物の展開先ではなく exe の隣を基準にする。
+# 利用者が config.toml を置くのは exe と同じフォルダ
+APP_ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else REPO_ROOT
+
+# コンテナや exe では設定ファイルの場所を外から変えたいので、環境変数を優先する
+CONFIG_PATH = Path(os.environ.get("STREAMFORGE_CONFIG") or APP_ROOT / "config.toml")
 
 
 @dataclass
@@ -64,7 +72,7 @@ def _expand(value: str) -> Path:
 def load_config(path: Path = CONFIG_PATH) -> Config:
     cfg = Config()
     if not path.exists():
-        return cfg
+        return apply_env(cfg)
 
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     server = raw.get("server", {})
@@ -93,4 +101,29 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
     cfg.snapshot_enabled = bool(snapshot.get("enabled", cfg.snapshot_enabled))
     cfg.snapshot_width = int(snapshot.get("width", cfg.snapshot_width))
     cfg.snapshot_fps = float(snapshot.get("fps", cfg.snapshot_fps))
+    return apply_env(cfg)
+
+
+def apply_env(cfg: Config, env: dict[str, str] | None = None) -> Config:
+    """環境変数で上書きする。Docker では config.toml を作らずにこれだけで動かせる。
+
+    | 変数                     | 上書き先                                    |
+    |--------------------------|---------------------------------------------|
+    | STREAMFORGE_HOST         | server.host（コンテナ内では 0.0.0.0）        |
+    | STREAMFORGE_PORT         | server.port                                 |
+    | STREAMFORGE_FFMPEG       | ffmpeg.path（社内の公式 FFmpeg に差し替える）|
+    | STREAMFORGE_DATA_DIR     | paths.data_dir と、その下の media / logs     |
+    """
+    env = os.environ if env is None else env
+    if env.get("STREAMFORGE_HOST"):
+        cfg.host = env["STREAMFORGE_HOST"]
+    if env.get("STREAMFORGE_PORT"):
+        cfg.port = int(env["STREAMFORGE_PORT"])
+    if env.get("STREAMFORGE_FFMPEG"):
+        cfg.ffmpeg_path = env["STREAMFORGE_FFMPEG"]
+    if env.get("STREAMFORGE_DATA_DIR"):
+        base = _expand(env["STREAMFORGE_DATA_DIR"])
+        cfg.data_dir = base
+        cfg.media_dir = base / "media"
+        cfg.log_dir = base / "logs"
     return cfg
