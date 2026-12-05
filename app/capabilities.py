@@ -87,3 +87,15 @@ def _has_entry(listing: str, name: str) -> bool:
         if len(parts) >= 2 and parts[1] == name:
             return True
     return False
+
+
+def whip_ffmpeg_hint(platform: str | None = None) -> str:
+    """WHIP muxer が無いときの案内を、動いている OS に合わせて返す。"""
+    import sys
+
+    platform = platform or sys.platform
+    if platform == "darwin":
+        return "brew install homebrew-ffmpeg/ffmpeg/ffmpeg --with-openssl@3"
+    if platform == "win32":
+        return "WHIP muxer を含む FFmpeg 8.0 以降の Windows ビルドを入れ、`ffmpeg -muxers` に whip があるか確認してください"
+    return "openssl を有効にした FFmpeg 8.0 以降を入れ、`ffmpeg -muxers` に whip があるか確認してください"
