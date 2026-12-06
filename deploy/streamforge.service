@@ -1,0 +1,24 @@
+# Linux（systemd のユーザーサービス）で常駐させる。
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/streamforge.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now streamforge
+#   loginctl enable-linger "$USER"   # ログアウト中も動かし続ける場合
+# リポジトリを ~/streamforge 以外に置いた場合は、下の2か所のパスを書き換える。
+
+[Unit]
+Description=StreamForge (live encoding test server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/streamforge
+ExecStart=%h/streamforge/.venv/bin/python -m app.main
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# 先に本体だけへ SIGTERM を送り、本体が FFmpeg を穏当に止める時間を取る
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
