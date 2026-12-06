@@ -1,13 +1,12 @@
-# 配布物を作り、実際に「送出して止める」まで確かめる。
-#   - Windows: exe（PyInstaller のフォルダ一式）を zip にする
+# 配布物を作れること、実際に「送出して止める」まで動くことを確かめる。
+#   - Windows: exe（PyInstaller のフォルダ一式）
 #   - Linux:   Docker イメージ
-# v で始まるタグを push したときだけ、GitHub Releases と GHCR に公開する。
+# 配布は社内限定なので、ここでは作った物を公開もアップロードもしない。
 name: package
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -17,8 +16,6 @@ permissions:
 jobs:
   windows-exe:
     runs-on: windows-latest
-    permissions:
-      contents: write          # タグのときに Releases へ添付する
     env:
       PYTHONUTF8: "1"
     steps:
@@ -54,28 +51,9 @@ jobs:
             Write-Host "--- exe stderr ---"; Get-Content "$env:RUNNER_TEMP\sf.err" -Tail 50 -ErrorAction SilentlyContinue
             exit $code
           }
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive -Path dist/StreamForge -DestinationPath StreamForge-windows-x64.zip
-      - uses: actions/upload-artifact@v7
-        with:
-          name: StreamForge-windows-x64
-          path: StreamForge-windows-x64.zip
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view $env:GITHUB_REF_NAME 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --generate-notes }
-          gh release upload $env:GITHUB_REF_NAME StreamForge-windows-x64.zip --clobber
 
   docker:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write          # タグのときに GHCR へ push する
     steps:
       - uses: actions/checkout@v6
       - name: Build image
@@ -91,12 +69,3 @@ jobs:
           docker run -d --name sf --network host -e STREAMFORGE_PORT=18080 streamforge:ci
           python3 tools/smoke_e2e.py --base-url http://127.0.0.1:18080 || { docker logs sf | tail -50; exit 1; }
           docker rm -f sf
-      - name: Push to GHCR
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          image=ghcr.io/${GITHUB_REPOSITORY,,}
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker tag streamforge:ci "$image:${GITHUB_REF_NAME}"
-          docker tag streamforge:ci "$image:latest"
-          docker push "$image:${GITHUB_REF_NAME}"
-          docker push "$image:latest"
