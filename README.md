@@ -104,14 +104,7 @@ brew reinstall homebrew-ffmpeg/ffmpeg/ffmpeg --with-openssl@3
 
 ### Windows 11（exe）
 
-exe は**社内限定で配布**します。このリポジトリでは配布物を公開しないので、社内の配布先から入手するか、自分でビルドします。
-
-```powershell
-py -3.13 -m venv .venv; .venv\Scripts\pip install -r requirements.txt -r packaging\requirements-build.txt
-.venv\Scripts\pyinstaller --noconfirm packaging\streamforge.spec   # dist\StreamForge\ ができる
-```
-
-1. `dist\StreamForge\` フォルダ一式（`StreamForge.exe` と `_internal\`）を任意の場所に置く
+1. [Releases](https://github.com/a211chan/streamforge/releases) から `StreamForge-windows-x64.zip` を取得して展開する
 2. FFmpeg を用意し、PATH に通すか、`config.example.toml` を `config.toml` にコピーして `[ffmpeg] path` に `ffmpeg.exe` の絶対パスを書く（`config.toml` は `StreamForge.exe` と同じフォルダに置く）
 3. `StreamForge.exe` を起動し、ブラウザで `http://127.0.0.1:8080` を開く
 
@@ -184,11 +177,14 @@ WHIP の受け口には [mediamtx](https://github.com/bluenviron/mediamtx) が�
 CI（GitHub Actions）では、ubuntu / windows / macos でテストを回し、Windows exe と Docker イメージを作って
 `tools/smoke_e2e.py`（ローカルの SRT リスナーへ送出して止める）まで通します。
 
-### 配布について
+### 配布物の公開
 
-exe と Docker イメージは**社内限定で配布**します。このリポジトリ（GitHub）ではビルドと動作確認までを行い、
-配布物は Releases やコンテナレジストリに公開しません。社内向けには、社内の GitLab にコピーしたうえで
-社内の公式 FFmpeg と組み合わせて配布します。
+`v` で始まるタグを push すると、Windows の zip が GitHub Releases に、Docker イメージが
+`ghcr.io/a211chan/streamforge` に公開されます。
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
 
 ## 設定（`config.toml`）
 
