@@ -53,6 +53,18 @@ def escape_text(value: str) -> str:
     return value
 
 
+def escape_path(path: str) -> str:
+    """フォントファイルのパスを drawtext の fontfile= に安全に埋め込む。
+
+    Windows の `C:\\Windows\\Fonts\\x.ttf` は、`:` がオプション区切り、`\\` がエスケープ文字として
+    解釈されて壊れる。区切りは `/` に寄せ（Windows でもそのまま開ける）、`:` と `'` を潰す。
+    """
+    value = path.replace("\\", "/")
+    for src, dst in (("'", r"\'"), (":", r"\:")):
+        value = value.replace(src, dst)
+    return value
+
+
 def build_info_text(
     items: list[str],
     *,
@@ -103,7 +115,7 @@ def _drawtext(
         y = f"{y} - ({shift})" if position.startswith("bottom") else f"{y} + ({shift})"
 
     return (
-        f"drawtext=fontfile={font_path}"
+        f"drawtext=fontfile='{escape_path(font_path)}'"
         f":text='{text}'"
         f":x={x}:y={y}"
         f":fontsize={fontsize}"

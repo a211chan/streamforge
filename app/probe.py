@@ -10,7 +10,7 @@ import asyncio
 import time
 from urllib.parse import urlsplit
 
-from . import srtprobe
+from . import procutil, srtprobe
 from .command import build_command
 from .models import EncodeSettings, SourceSpec
 from .secrets import redact
@@ -46,7 +46,7 @@ async def test_connection(
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **procutil.spawn_kwargs(),
         )
     except OSError as exc:
         return {"ok": False, "message": f"FFmpeg を起動できませんでした: {exc}", "log": ""}

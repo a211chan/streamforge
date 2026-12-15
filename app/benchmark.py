@@ -12,6 +12,8 @@ import asyncio
 import re
 import time
 
+from . import procutil
+
 MEASURE_SEC = 5.0
 HARD_TIMEOUT = 30.0
 
@@ -65,7 +67,7 @@ async def measure(argv: list[str]) -> dict:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **procutil.spawn_kwargs(),
         )
     except OSError as exc:
         return {"ok": False, "message": f"計測を開始できませんでした: {exc}"}

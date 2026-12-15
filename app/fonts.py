@@ -7,6 +7,7 @@ OS標準の等幅フォントに落とす。どれを使ったかは必ず外か
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,8 @@ CANDIDATES: list[tuple[str, str]] = [
     ("/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf", "Linux (Arch系)"),
     ("/System/Library/Fonts/Monaco.ttf", "macOS 標準"),
     ("/System/Library/Fonts/Menlo.ttc", "macOS 標準"),
+    (os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "consolab.ttf"), "Windows 標準"),
+    (os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "consola.ttf"), "Windows 標準"),
 ]
 
 

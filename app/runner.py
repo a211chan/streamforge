@@ -13,9 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import re
-import signal
 import sqlite3
 import time
 from collections import deque
@@ -23,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import procutil
 from .command import SnapshotSpec, build_command, to_shell
 from .config import Config
 from .errors import ProgressHealth, diagnose_line
@@ -134,18 +133,6 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def pid_alive(pid: int | None) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 class JobBusy(Exception):
     """すでに送出中。"""
 
@@ -218,8 +205,8 @@ class JobRunner:
         ).fetchall()
         cleaned: list[int] = []
         for row in rows:
-            if pid_alive(row["pid"]):
-                _kill_group(row["pgid"], row["pid"], signal.SIGTERM)
+            if procutil.pid_alive(row["pid"]):
+                procutil.terminate_group(row["pgid"], row["pid"])
             self.conn.execute(
                 "UPDATE jobs SET status='failed', ended_at=?, last_error=? WHERE id=?",
                 (_now(), "APIサーバーの再起動により追跡不能になったため停止しました", row["id"]),
@@ -398,7 +385,7 @@ class JobRunner:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,   # プロセスグループを分離する
+                **procutil.spawn_kwargs(),   # プロセスグループを分離する
             )
         except OSError as exc:
             self._active = False
@@ -870,7 +857,7 @@ class JobRunner:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **procutil.spawn_kwargs(),
             )
         except (OSError, ValueError) as exc:
             self._log(f"[streamforge] 再接続に失敗しました: {exc}")
@@ -921,13 +908,13 @@ class JobRunner:
             return True
 
         pid = proc.pid
-        _kill_group(pid, pid, signal.SIGTERM)
+        procutil.terminate_group(pid, pid)
 
         try:
             await asyncio.wait_for(proc.wait(), timeout=TERM_GRACE_SEC)
         except asyncio.TimeoutError:
-            self._log("[streamforge] SIGTERM に応答しないため SIGKILL します")
-            _kill_group(pid, pid, signal.SIGKILL)
+            self._log("[streamforge] 停止要求に応答しないため強制終了します")
+            procutil.kill_group(pid, pid)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
         return True
@@ -936,19 +923,6 @@ class JobRunner:
         await self.stop()
         for task in list(self._tasks):
             task.cancel()
-
-
-def _kill_group(pgid: int | None, pid: int | None, sig: int) -> None:
-    """プロセスグループへ送る。取れなければ単体の pid にフォールバックする。"""
-    if pgid:
-        try:
-            os.killpg(pgid, sig)
-            return
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    if pid:
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, sig)
 
 
 def _shape_progress(block: dict[str, str]) -> dict[str, Any]:

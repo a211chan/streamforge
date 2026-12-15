@@ -55,6 +55,7 @@
 **運用**
 - **セルフプレビュー** — 送出中の絵を、送出側の画面で毎秒1枚確認できる。オーバーレイを焼いた後のフレームなので、時計まで読める。実測の追加コストは全体の2%・約90kbpsで、**送出と帯域を奪い合わない**（受信側の絵ではない点は画面にも明記）
 - **オーバーレイ** — 壁時計（ミリ秒）／フレーム番号／エンコード設定を焼き込む
+- **初回ツアー（マニュアルの代わり）** — 初めて開いた端末でだけ、①送出先→②ソース→③画質→送出→④記録と資産を順に指して案内する。「あとで」「閉じる」「Esc」でも見たことになり、ヘッダーの「使い方」からいつでも見直せる。記録は端末の localStorage（`sf.onboarding`）だけでサーバーには送らない。内容を大きく変えたら `app/static/onboarding.js` の `ONBOARDING_VERSION` を上げると全員に再表示される
 - **見た目** — light（標準・明るい地）／dark（標準・暗い地）／terminal（端末・緑の燐光と等幅）／tactical（軍用装備・艶のない面と硬い影）／typewriter（原稿用紙・赤インク一色と明朝）の5シーン。既定はOSの設定に従い（light か dark）、選べばそちらが優先される。本文は 4.5:1、UI部品・境界・系列色は 3:1 以上を5シーンすべてで満たす（`python3 tools/check-contrast.py` で検証）
 - **監視だけの画面** — 稼働中・終了済みのジョブは `/jobs/<id>` で直に開ける。設定の操作は置かないので、別タブに出しっぱなしにできる（認証はないので、URLを人に配る使い方はしないこと）
 - **自動再接続** — 指数バックオフで立て直し、回数を記録する（静かに直さない）
@@ -74,13 +75,21 @@ URLさえあれば動きます。
 
 ## 動作環境
 
-- **macOS (Apple Silicon)** — 開発・運用中の環境
-- **Linux** — 移植予定（P5）。OS固有の前提をコードに持ち込まない方針で設計しています
-- **FFmpeg** — `libsrt` / `libfreetype`(drawtext) / `openssl`(WHIP) が有効なビルド
+| OS | 形態 | 状態 |
+|---|---|---|
+| **macOS (Apple Silicon)** | ソースから起動 | 開発・運用中の環境 |
+| **Windows 11** | exe（zip）／ソースから起動 | CI で「送出して止める」まで確認 |
+| **Linux** | Docker イメージ／ソースから起動 | CI で「送出して止める」まで確認 |
+
+- **Python** — 3.13（exe と Docker では不要）
+- **FFmpeg** — `libsrt` / `libfreetype`(drawtext) / `openssl`(WHIP) が有効なビルド。**exe には同梱しません**（社内の公式ビルドなどに差し替えやすくするため）
 
 ```bash
 ffmpeg -hide_banner -protocols | grep -wE 'srt|rtmp' && ffmpeg -hide_banner -filters | grep -w drawtext && ffmpeg -hide_banner -muxers | grep -w whip
 ```
+
+Windows の確認は PowerShell で `ffmpeg -hide_banner -protocols | Select-String -Pattern '\bsrt\b'` のように行います。
+WHIP muxer は FFmpeg 8.0 以降にしかありません。Docker イメージに入っている Debian の FFmpeg（7.1）では WHIP を使えません。
 
 macOS で3つとも揃えるには、tap 版を openssl 付きでビルドします（1〜2分）。
 
@@ -93,19 +102,69 @@ brew reinstall homebrew-ffmpeg/ffmpeg/ffmpeg --with-openssl@3
 
 ## セットアップ
 
+### Windows 11（exe）
+
+exe は**社内限定で配布**します。このリポジトリでは配布物を公開しないので、社内の配布先から入手するか、自分でビルドします。
+
+```powershell
+py -3.13 -m venv .venv; .venv\Scripts\pip install -r requirements.txt -r packaging\requirements-build.txt
+.venv\Scripts\pyinstaller --noconfirm packaging\streamforge.spec   # dist\StreamForge\ ができる
+```
+
+1. `dist\StreamForge\` フォルダ一式（`StreamForge.exe` と `_internal\`）を任意の場所に置く
+2. FFmpeg を用意し、PATH に通すか、`config.example.toml` を `config.toml` にコピーして `[ffmpeg] path` に `ffmpeg.exe` の絶対パスを書く（`config.toml` は `StreamForge.exe` と同じフォルダに置く）
+3. `StreamForge.exe` を起動し、ブラウザで `http://127.0.0.1:8080` を開く
+
+コンソール画面がログを兼ねます。止めるときは Ctrl+C か画面を閉じます。
+署名していないため、初回は SmartScreen の警告が出ます（「詳細情報」→「実行」）。
+
+ログオン時に自動起動する場合（タスクスケジューラ）：
+
+```powershell
+schtasks /Create /SC ONLOGON /TN StreamForge /TR "C:\Tools\StreamForge\StreamForge.exe"
+```
+
+### Linux（Docker）
+
+```bash
+docker build -t streamforge .
+docker run -d --name streamforge --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v streamforge-data:/data streamforge
+```
+
+**認証がないので `-p 127.0.0.1:...` のまま使ってください。** 送出先の DB・鍵・ログは `/data` に入ります。
+イメージには Debian の FFmpeg（SRT / RTMP 対応、WHIP 非対応）が入っています。手持ちの FFmpeg に差し替える場合：
+
+```bash
+docker run -d ... -v /opt/ffmpeg/bin/ffmpeg:/opt/ffmpeg:ro -e STREAMFORGE_FFMPEG=/opt/ffmpeg streamforge
+```
+
+FFmpeg を入れずにイメージを作るときは `docker build --build-arg WITH_FFMPEG=0 ...` です。
+
+### ソースから（macOS / Linux / Windows）
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp config.example.toml config.toml   # 既定のままで良ければ省略可
 ./run.sh
 ```
 
+Windows（PowerShell）：
+
+```powershell
+py -3.13 -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+.\run.ps1
+```
+
 ブラウザで `http://127.0.0.1:8080` を開き、配信先URLを貼って「送出開始」。
 
-常駐させる場合（macOS / launchd。ログイン時に自動起動し、落ちても起こし直す）：
+常駐させる場合：
 
-```bash
-./deploy/install-launchagent.sh
-```
+| OS | 方法 |
+|---|---|
+| macOS | `./deploy/install-launchagent.sh`（launchd。ログイン時に自動起動し、落ちても起こし直す） |
+| Linux | `deploy/streamforge.service`（systemd のユーザーサービス。手順はファイル先頭） |
+| Windows | 上記のタスクスケジューラ |
 
 受信側が手元に無いときは、FFmpeg 自身を受け口にできます。
 
@@ -132,6 +191,15 @@ WHIP の受け口には [mediamtx](https://github.com/bluenviron/mediamtx) が�
 .venv/bin/python -m playwright install chromium
 ```
 
+CI（GitHub Actions）では、ubuntu / windows / macos でテストを回し、Windows exe と Docker イメージを作って
+`tools/smoke_e2e.py`（ローカルの SRT リスナーへ送出して止める）まで通します。
+
+### 配布について
+
+exe と Docker イメージは**社内限定で配布**します。このリポジトリ（GitHub）ではビルドと動作確認までを行い、
+配布物は Releases やコンテナレジストリに公開しません。社内向けには、社内の GitLab にコピーしたうえで
+社内の公式 FFmpeg と組み合わせて配布します。
+
 ## 設定（`config.toml`）
 
 | 項目 | 既定 | 備考 |
@@ -142,6 +210,16 @@ WHIP の受け口には [mediamtx](https://github.com/bluenviron/mediamtx) が�
 | `job.default_duration_sec` | `7200` | 自動停止までの秒数。**`0` で無期限** |
 | `overlay.font_path` | 自動検出 | 空なら同梱→OS標準の順に探す |
 | `overlay.ntp_server` | `time.apple.com` | 時刻同期の確認先 |
+
+設定ファイルは、ソースならリポジトリ直下、exe なら `StreamForge.exe` の隣の `config.toml` です。
+次の環境変数があれば、`config.toml` より優先します（Docker ではこれだけで足ります）。
+
+| 環境変数 | 上書きする項目 |
+|---|---|
+| `STREAMFORGE_CONFIG` | 設定ファイルのパス |
+| `STREAMFORGE_HOST` / `STREAMFORGE_PORT` | `server.host` / `server.port` |
+| `STREAMFORGE_FFMPEG` | `ffmpeg.path` |
+| `STREAMFORGE_DATA_DIR` | `paths.data_dir`（`media` / `logs` もその下になる） |
 
 ### 見た目（シーン）
 
@@ -200,7 +278,7 @@ theme.css のコメントと一対一。片方だけ変えるとテストが落�
 | P2 | テンプレート自動保存 | ✅ |
 | P3 | オーバーレイ（時計・設定の焼き込み） | ✅ |
 | P4 | ソース3種と運用性（自動再接続・エラー翻訳） | ✅ |
-| P5 | **Linux移植** | — |
+| P5 | Linux / Windows 対応（exe・Docker・3OSのCI） | ✅ |
 | P6 | WebRTC (WHIP) | ✅ |
 
 ## 実測して分かったこと

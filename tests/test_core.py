@@ -1101,7 +1101,8 @@ class TestSingleJobGuard(unittest.IsolatedAsyncioTestCase):
         cfg.log_dir = Path(self._tmp.name)
         cfg.media_dir = Path(self._tmp.name)
         conn = init_db(cfg.db_path)
-        return JobRunner(conn, cfg), conn
+        self._runner, self._conn = JobRunner(conn, cfg), conn
+        return self._runner, conn
 
     async def test_second_start_is_rejected_even_when_racing(self):
         import asyncio
@@ -1155,6 +1156,26 @@ class TestSingleJobGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runner_obj._job_id, 99)
         row = conn.execute("SELECT status FROM jobs WHERE id=98").fetchone()
         self.assertEqual(row["status"], "failed")
+
+    async def asyncTearDown(self):
+        # Windows は開いたままのファイルを消せないので、一時ディレクトリを消す前に
+        # ランナーのタスク・ジョブログ・DB 接続をすべて閉じる
+        import asyncio
+        import contextlib
+
+        runner_obj = getattr(self, "_runner", None)
+        if runner_obj is not None:
+            tasks = list(runner_obj._tasks)
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            if runner_obj._log_file:
+                runner_obj._log_file.close()
+                runner_obj._log_file = None
+        if getattr(self, "_conn", None) is not None:
+            self._conn.close()
 
     def tearDown(self):
         if hasattr(self, "_tmp"):
