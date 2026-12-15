@@ -155,6 +155,8 @@ class TestBackToComposer(unittest.TestCase):
         self.addCleanup(page.close)
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        # 初回ツアー（onboarding.js）の幕がクリックを遮るので、見た扱いにしておく
+        page.add_init_script("localStorage.setItem('sf.onboarding', '1')")
 
         page.goto(self.base + "/")
         page.wait_for_function("typeof foldComposer === 'function'")
