@@ -10,7 +10,8 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from .models import EncodeSettings, OverlaySettings, SourceSpec
+from . import avsync
+from .models import EncodeSettings, OverlaySettings, SourceSpec, SyncSettings
 from .overlay import build_filters
 
 # プロトコル → 出力コンテナ
@@ -305,7 +306,9 @@ def build_audio_filters(source: SourceSpec, seam_samples: int = 0) -> list[str]:
 
 
 def build_filter_complex(
-    video_filters: list[str], snapshot: "SnapshotSpec | None" = None
+    video_filters: list[str],
+    snapshot: "SnapshotSpec | None" = None,
+    sync_filters: list[str] | None = None,
 ) -> str:
     """映像のフィルタグラフを `-filter_complex` の1文字列として組み立てる。
 
@@ -318,10 +321,20 @@ def build_filter_complex(
 
     `split` は参照カウントを増やすだけでフレームを複製しないので、追加コストは
     間引いた後の `scale` と JPEG 化だけで済む（実測で全体の -2%、誤差の範囲）。
+
+    同期ズラしは送出側の枝にだけ掛ける。プレビューまでずらすと、ズレを縮めた
+    ときに絵が止まり、「映像が出ていない」と見分けがつかなくなる。
     """
     body = ",".join(video_filters) if video_filters else "null"
+    sync = ",".join(sync_filters or [])
     if snapshot is None:
-        return f"[0:v]{body}[{VIDEO_LABEL}]"
+        return f"[0:v]{body}{',' + sync if sync else ''}[{VIDEO_LABEL}]"
+    if sync:
+        return (
+            f"[0:v]{body},split=2[presync][snapsrc];"
+            f"[presync]{sync}[{VIDEO_LABEL}];"
+            f"[snapsrc]fps={snapshot.fps:g},scale={snapshot.width}:-2[{SNAPSHOT_LABEL}]"
+        )
     return (
         f"[0:v]{body},split=2[{VIDEO_LABEL}][snapsrc];"
         f"[snapsrc]fps={snapshot.fps:g},scale={snapshot.width}:-2[{SNAPSHOT_LABEL}]"
@@ -445,6 +458,7 @@ def build_command(
     seam_frames: int = 0,
     snapshot: SnapshotSpec | None = None,
     pacing: bool = True,
+    sync: SyncSettings | None = None,
 ) -> list[str]:
     """完全なコマンドを組み立てて返す。
 
@@ -457,6 +471,9 @@ def build_command(
 
     `pacing=False` は処理能力の計測用。実時間の絞り（`realtime` フィルタ / `-re`）を
     最初から入れずに組む。絞ったまま測ると必ず 1.0 倍になり、余裕が分からない。
+
+    `sync.enabled` のときは同期ズラしのフィルタを挟み、標準入力を開けておく
+    （送出中の変更を対話コマンドで受けるため）。無効なら何も変えない。
     """
     muxer = MUXER_BY_PROTOCOL.get(protocol)
     if muxer is None:
@@ -466,6 +483,7 @@ def build_command(
     # passthrough はフィルタを通らないので split できない。プレビューも作れない
     if encode.mode == "passthrough":
         snapshot = None
+    sync_on = sync is not None and sync.enabled and encode.mode != "passthrough"
     # 音声側のループ長は、映像のフレーム数から秒に直して求める
     seam_samples = (
         int(seam_frames / encode.fps * encode.samplerate) if seam_frames and encode.fps else 0
@@ -474,12 +492,14 @@ def build_command(
     argv = [
         ffmpeg_path,
         "-hide_banner",
-        "-nostdin",                 # 端末を持たないので標準入力を読ませない
+        # 端末を持たないので標準入力を読ませない。同期ズラしだけは標準入力が操作口になる
+        *([] if sync_on else ["-nostdin"]),
         "-loglevel", "warning",
         "-progress", "pipe:1",      # 進捗は stdout に構造化して出す
         "-stats_period", "1",
     ]
-    if snapshot is not None:
+    if snapshot is not None or sync_on:
+        # 標準入力を開けているときに確認を聞かれると、操作コマンドがその返事になってしまう。
         # image2 の上書き確認で止まらないようにする（-nostdin と組むと即死する）
         argv += ["-y"]
     argv += build_input_args(source, encode, media_dir, seam_frames, pacing)
@@ -497,11 +517,15 @@ def build_command(
             )
 
         vf = build_video_filters(source, encode, seam_frames, pacing) + overlay_filters
+        # 時計を焼いた**後ろ**でずらす。焼いた時刻は「素材がここを通った時刻」のまま残る
+        sync_vf = avsync.video_filters(sync.offset_ms, encode.fps) if sync_on else []
         # 1つの argv 要素として渡す。シェルを介さないのでクォートは不要
-        argv += ["-filter_complex", build_filter_complex(vf, snapshot)]
+        argv += ["-filter_complex", build_filter_complex(vf, snapshot, sync_vf)]
         video_label = VIDEO_LABEL
 
         af = build_audio_filters(source, seam_samples)
+        if sync_on:
+            af += avsync.audio_filters(sync.offset_ms, encode.fps)
         if af:
             argv += ["-af", ",".join(af)]
 

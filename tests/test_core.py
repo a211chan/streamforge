@@ -1390,6 +1390,7 @@ class TestStateSnapshotDiagnoses(unittest.TestCase):
         r._last_progress = {"speed": 0.8}
         r._log_buffer = ["line"]
         r._diagnoses = {"slow_encode": "追いついていません"}
+        r._sync = None
         return r
 
     def test_active_diagnoses_are_included(self):

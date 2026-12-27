@@ -31,6 +31,9 @@ const el = {
   vault: $('vault'), vaultToggle: $('vault-toggle'), vaultBody: $('vault-body'),
   vaultChips: $('vault-chips'), openMonitor: $('open-monitor'),
   systemDetail: $('system-detail'), composer: $('composer'),
+  syncEnabled: $('sync-enabled'), syncOffset: $('sync-offset'), syncSummary: $('sync-summary'),
+  syncPanel: $('sync-panel'), syncState: $('sync-state'), syncSlider: $('sync-slider'),
+  syncValue: $('sync-value'),
 };
 
 // 監視だけの画面（/jobs/123）。組み立ての操作は出さない。
@@ -113,6 +116,7 @@ function readForm() {
       info_enabled: el.ovInfo.checked,
       info_position: el.ovInfoPos.value,
     },
+    sync: { enabled: el.syncEnabled.checked, offset_ms: clampOffset(el.syncOffset.value) },
     duration_sec: Number.isNaN(durationRaw) ? null : durationRaw,
   };
 }
@@ -177,6 +181,8 @@ function fillForm(defaults) {
   el.ovInfo.checked = o.info_enabled ?? true;
   el.ovInfoPos.value = o.info_position || 'bottom-left';
   updateOverlaySummary();
+  // 同期ズラしは前回の値を引き継がない。消し忘れると、別のテストまでズレたまま送ってしまう
+  updateSyncSummary();
 
   const src = defaults.source || {};
   el.srcType.value = src.type || 'testsrc';
@@ -256,6 +262,68 @@ function updateOverlaySummary() {
   if (el.ovClock.checked) on.push({ both: '時計+フレーム番号', wallclock: '壁時計', framecount: 'フレーム番号' }[el.ovClockMode.value]);
   if (el.ovInfo.checked) on.push('設定情報');
   el.ovSummary.textContent = on.length ? ` — ${on.join(' / ')}` : ' — なし';
+}
+
+// ------------------------------------------------- 同期ズラし
+
+const SYNC_MAX_MS = 5000;
+const SYNC_SEND_DELAY_MS = 250;   // ボタンの連打をまとめる
+
+function clampOffset(value) {
+  const ms = Math.round(Number(value)) || 0;
+  return Math.max(-SYNC_MAX_MS, Math.min(SYNC_MAX_MS, ms));
+}
+
+function describeOffset(ms) {
+  if (ms > 0) return `+${ms}ms（音声が後ろ）`;
+  if (ms < 0) return `${ms}ms（音声が先行）`;
+  return '0ms（ズレなし）';
+}
+
+function updateSyncSummary() {
+  el.syncSummary.textContent = el.syncEnabled.checked
+    ? ` — ON ${describeOffset(clampOffset(el.syncOffset.value))}` : ' — OFF';
+}
+
+let syncTimer = null;       // 送る前の待ち。動いている間は、届いた状態で入力欄を上書きしない
+
+function showSyncValue(ms) {
+  el.syncSlider.value = ms;   // 範囲外は端に張り付く。正確な値は数値欄に出す
+  el.syncValue.value = ms;
+}
+
+function setSyncState(text, alarm = false) {
+  el.syncState.textContent = text;
+  el.syncState.classList.toggle('alarm', alarm);
+}
+
+function renderSync(s) {
+  el.syncPanel.classList.toggle('hidden', !s);
+  if (!s) { clearTimeout(syncTimer); syncTimer = null; return; }
+  if (syncTimer) return;
+  // 入力の途中で書き換えない（別のタブからの変更が届くこともある）
+  if (document.activeElement !== el.syncValue) showSyncValue(s.target_ms);
+  // 「頼んだ」と「効いた」を分けて見せる。FFmpeg の返事が来るまでは適用済みと言わない
+  if (s.error) setSyncState(s.error, true);
+  else if (s.pending || s.target_ms !== s.applied_ms) setSyncState(`反映中… ${describeOffset(s.target_ms)}`);
+  else setSyncState(`適用済み ${describeOffset(s.applied_ms)}`);
+}
+
+function requestSync(value) {
+  const ms = clampOffset(value);
+  const jobId = currentJobId;
+  showSyncValue(ms);
+  setSyncState(`反映中… ${describeOffset(ms)}`);
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    syncTimer = null;
+    if (jobId === null || jobId !== currentJobId) return;
+    try {
+      await api(`/api/jobs/${jobId}/sync`, { method: 'PATCH', body: JSON.stringify({ offset_ms: ms }) });
+    } catch (err) {
+      setSyncState(err.message, true);
+    }
+  }, SYNC_SEND_DELAY_MS);
 }
 
 async function loadClockStatus() {
@@ -511,6 +579,7 @@ function attachToJob(jobId, status) {
   setStatusBadge(status);
   el.stop.classList.remove('hidden');
   resetLog();
+  renderSync(null);
   el.benchResult.classList.add('hidden');
   el.diagnoses.innerHTML = '';
   el.diagnoses.classList.add('hidden');
@@ -528,10 +597,12 @@ function attachToJob(jobId, status) {
     for (const line of snap.log || []) pushLog(line);
     if (snap.snapshot_enabled) startSelfview(jobId); else stopSelfview();
     if (snap.progress?.frame !== undefined) renderProgress(snap.progress);
+    renderSync(snap.sync);
     // 途中から開いても、いま出ている指摘が見えるようにする
     for (const d of snap.diagnoses || []) renderDiagnosis(d);
   });
   source.addEventListener('progress', (ev) => renderProgress(JSON.parse(ev.data)));
+  source.addEventListener('sync', (ev) => renderSync(JSON.parse(ev.data)));
   source.addEventListener('log', (ev) => pushLog(JSON.parse(ev.data).line));
   source.addEventListener('diagnosis', (ev) => renderDiagnosis(JSON.parse(ev.data)));
   source.addEventListener('status', (ev) => {
@@ -620,6 +691,7 @@ function renderDiagnosis(d) {
 function detachJob(data) {
   if (data?.error) showError(data.error);
   stopSelfview();
+  renderSync(null);
   const finishedId = currentJobId;
   currentJobId = null;
   lastFinishedJobId = finishedId;
@@ -677,6 +749,7 @@ function renderConditions(job) {
     ['bitrate / GOP', `${e.bitrate_kbps}k / ${e.gop_sec}s`],
     ['encoder / preset', `${e.video_encoder || '—'} / ${e.preset || '—'}`],
     ['オーバーレイ', overlaySummary(job.overlay)],
+    ['開始時の同期ズラし', job.sync?.enabled ? describeOffset(job.sync.offset_ms) : 'OFF'],
     ['タイムアウト', job.duration_sec ? `${Math.round(job.duration_sec / 60)}分で自動停止` : '無期限'],
     ['自動再接続', job.auto_restart ? `ON（これまで${job.restart_count ?? 0}回）` : 'OFF'],
   ];
@@ -699,6 +772,9 @@ async function restoreFromJob(jobId) {
     el.ovInfoPos.value = o.info_position || 'bottom-left';
     updateOverlaySummary();
   }
+  el.syncEnabled.checked = !!job.sync?.enabled;
+  el.syncOffset.value = job.sync?.offset_ms ?? 0;
+  updateSyncSummary();
   if (job.target_id) {
     selectTarget({
       id: job.target_id, display_url: job.target_url,
@@ -1223,6 +1299,15 @@ el.webrtcDelivery.addEventListener('change', () => {
 for (const node of [el.ovClock, el.ovClockMode, el.ovInfo]) {
   node.addEventListener('change', () => { updateOverlaySummary(); loadClockStatus(); });
 }
+for (const node of [el.syncEnabled, el.syncOffset]) node.addEventListener('input', updateSyncSummary);
+// ドラッグ中は数字だけ動かし、離したときに送る
+el.syncSlider.addEventListener('input', () => { el.syncValue.value = el.syncSlider.value; });
+el.syncSlider.addEventListener('change', () => requestSync(el.syncSlider.value));
+el.syncValue.addEventListener('change', () => requestSync(el.syncValue.value));
+for (const b of el.syncPanel.querySelectorAll('[data-nudge]')) {
+  b.addEventListener('click', () => requestSync(clampOffset(el.syncValue.value) + Number(b.dataset.nudge)));
+}
+$('sync-zero').addEventListener('click', () => requestSync(0));
 el.override.addEventListener('change', applyProtocolOverride);
 el.composerReopen.addEventListener('click', () => foldComposer(false));
 el.vaultToggle.addEventListener('click', () => toggleVault());

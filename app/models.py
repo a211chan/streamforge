@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .avsync import MAX_OFFSET_MS
+
 
 class EncodeSettings(BaseModel):
     """エンコード条件。テンプレートに保存されるのはこの内容そのもの。"""
@@ -158,6 +160,21 @@ class OverlaySettings(BaseModel):
         return self.clock_enabled or self.info_enabled
 
 
+class SyncOffset(BaseModel):
+    """映像と音声のズレ。正なら音声が後ろ、負なら音声が先行。"""
+
+    offset_ms: int = Field(0, ge=-MAX_OFFSET_MS, le=MAX_OFFSET_MS)
+
+
+class SyncSettings(SyncOffset):
+    """同期ズラし。enabled のときだけフィルタを挟み、送出中に変えられるようにする。
+
+    既定で切ってあるのは、使わないジョブのコマンドを1文字も変えないため。
+    """
+
+    enabled: bool = False
+
+
 class JobCreate(BaseModel):
     """送出先は URL を直接渡すか、保存済み Target の id で指定する。
 
@@ -175,6 +192,7 @@ class JobCreate(BaseModel):
     webrtc_delivery: bool = False
     overlay: OverlaySettings = Field(default_factory=OverlaySettings)
     source: SourceSpec = Field(default_factory=SourceSpec)
+    sync: SyncSettings = Field(default_factory=SyncSettings)
     duration_sec: int | None = None  # None は設定ファイルの既定、0 は無期限
     auto_restart: bool = False
 

@@ -218,6 +218,20 @@ a.report-link:hover { border-color: var(--accent); }
 /* 異常値は色に加えて二重下線。数字そのものは変えない */
 .stat .v.alarm { color: var(--warning); text-decoration: underline double; text-underline-offset: 3px; }
 
+/* 同期ズラしの操作 */
+.sync-panel { background: var(--surface-well); border: var(--border-width) solid var(--border);
+  border-radius: calc(var(--radius) * 1.3); padding: 12px; }
+.sync-panel input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+.sync-panel input[type=range]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.sync-scale { display: flex; justify-content: space-between; font-size: 11px; }
+.sync-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.sync-controls button { padding: 7px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.sync-value { display: inline-flex; align-items: center; gap: 5px; }
+.sync-value input { width: 88px; padding: 7px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+#sync-zero { margin-left: auto; }
+/* 反映できなかったときは、色だけでなく下線でも示す */
+#sync-state.alarm { color: var(--warning); text-decoration: underline double; text-underline-offset: 3px; }
+
 /* 送出条件の読み取り専用表 */
 .conditions { background: var(--surface-well); border: var(--border-width) solid var(--border);
   border-radius: calc(var(--radius) * 1.3); padding: 12px; }

@@ -67,6 +67,8 @@ def build(
             "encode": job["encode"],
             "source": job["source"],
             "overlay": job["overlay"],
+            # 開始時の値。送出中の変更は events の kind="sync" に時刻付きで入る
+            "sync": job["sync"],
             "command": job["resolved_command"],   # 伏せ字済み
         },
         "summary": summarize(samples, events, job),
