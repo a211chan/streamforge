@@ -4,6 +4,7 @@ P0: jobs
 P1: targets（送出先。URLは暗号化して保存する）
 P2: templates（エンコード条件。送出開始時に自動保存される）
 P6: targets.secret_enc（WHIP の Bearer トークン。URLとは別に暗号化して持つ）
+v6: jobs.sync_json（同期ズラしの開始時の設定。送出中の変更は job_events に残す）
 v5: job_samples / job_events（テスト後に振り返るための記録）
 
 Source は P4 で独立テーブルに切り出す。それまでは job に JSON で持たせる
@@ -17,7 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -117,6 +118,7 @@ TARGETS_EXTRA_COLUMNS = {
 JOBS_EXTRA_COLUMNS = {
     "target_id": "INTEGER",
     "template_id": "INTEGER",
+    "sync_json": "TEXT",
 }
 
 # job_samples に後から足す列。
@@ -169,6 +171,7 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         ("source_json", "source"),
         ("encode_json", "encode"),
         ("overlay_json", "overlay"),
+        ("sync_json", "sync"),
     ):
         if key in d:
             raw = d.pop(key)

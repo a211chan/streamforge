@@ -82,6 +82,8 @@ def main() -> int:
         job = call(base, "POST", "/api/jobs", {
             "target_url": f"srt://127.0.0.1:{args.port}?mode=caller",
             "duration_sec": 0,
+            # 同期ズラしは標準入力を使うので、OS ごとの差が出やすい。ここで一緒に通す
+            "sync": {"enabled": True, "offset_ms": 0},
         })
         job_id = job["id"]
         print(f"job #{job_id} を開始しました")
@@ -96,6 +98,17 @@ def main() -> int:
 
         samples = wait_for(has_samples, 40, "進捗が記録される状態")
         print(f"進捗サンプル {len(samples)} 件。最新: {samples[-1]}")
+
+        call(base, "PATCH", f"/api/jobs/{job_id}/sync", {"offset_ms": -200})
+
+        def sync_event():
+            events = call(base, "GET", f"/api/jobs/{job_id}/report?log=none")["events"]
+            return [e for e in events if e["kind"].startswith("sync")]
+
+        changed = wait_for(sync_event, 20, "同期ズラしの変更が反映された状態")[-1]
+        if changed["kind"] != "sync":
+            raise RuntimeError(f"送出中に同期をずらせませんでした: {changed['message']}")
+        print(f"同期ズラし: {changed['message']}")
 
         call(base, "DELETE", f"/api/jobs/{job_id}")
         final = wait_for(

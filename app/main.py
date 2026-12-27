@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import benchmark, capabilities, clock, fonts, probe, protocol, report, runner, sources
+from . import avsync, benchmark, capabilities, clock, fonts, probe, protocol, report, runner, sources
 from .command import SnapshotSpec, adapt_encode, build_command, to_shell
 from .config import load_config
 from .db import init_db
@@ -31,6 +31,8 @@ from .models import (
     OverlaySettings,
     PreviewRequest,
     SourceSpec,
+    SyncOffset,
+    SyncSettings,
     TargetSave,
     TemplatePatch,
 )
@@ -449,6 +451,23 @@ def _check_overlay(encode: EncodeSettings, overlay: OverlaySettings) -> None:
         )
 
 
+def _check_sync(encode: EncodeSettings, source: SourceSpec, sync: SyncSettings) -> None:
+    """同期をずらせない条件を、送出前に理由付きで止める。"""
+    if not sync.enabled:
+        return
+    if encode.mode == "passthrough":
+        raise HTTPException(
+            status_code=400,
+            detail="Passthrough は再エンコードしないため、同期をズラせません。"
+            "同期ズラしを切るか、別のテンプレートを選んでください",
+        )
+    if source.type == "testsrc" and not source.with_tone:
+        raise HTTPException(
+            status_code=400,
+            detail="音声が無いので同期をズラせません。「音声（1kHzトーン）を含める」を入れてください",
+        )
+
+
 def _check_source_compatibility(encode: EncodeSettings, source: SourceSpec) -> None:
     if encode.mode == "passthrough" and source.type == "testsrc":
         raise HTTPException(
@@ -499,6 +518,7 @@ async def preview_job(req: PreviewRequest) -> dict:
     encode = _resolve_encode(req)
     _check_source_compatibility(encode, req.source)
     _check_overlay(encode, req.overlay)
+    _check_sync(encode, req.source, req.sync)
     _check_source(req.source)
 
     encode, encoder_notes = _apply_encoder_availability(encode)
@@ -521,11 +541,17 @@ async def preview_job(req: PreviewRequest) -> dict:
         webrtc_delivery=req.webrtc_delivery,
         # 実際に走るコマンドと1文字も違わないようにする（憲章 Principle 5）
         snapshot=_snapshot_spec(),
+        sync=req.sync,
     )
     # 秘匿値はプレビューにも出さない
     display = get_targets().display_url_for(url, res)
     _, adaptations = adapt_encode(encode, res.protocol, req.webrtc_delivery)
     adaptations = [*adaptations, *source_notes]
+    if req.sync.enabled and req.sync.offset_ms:
+        # 設定の消し忘れで「壊れた映像」を送ってしまわないよう、必ず一言出す
+        adaptations.append(
+            f"映像と音声をわざとズラして送出します: {avsync.describe(req.sync.offset_ms)}"
+        )
     return {
         "protocol": res.protocol,
         "adaptations": adaptations,
@@ -587,6 +613,7 @@ async def create_job(req: JobCreate) -> dict:
     encode = _resolve_encode(req)
     _check_source_compatibility(encode, req.source)
     _check_overlay(encode, req.overlay)
+    _check_sync(encode, req.source, req.sync)
     _check_source(req.source)
     encode, _ = _apply_encoder_availability(encode)
     source, seam_frames, _ = _prepare_source(req.source, encode)
@@ -675,6 +702,22 @@ async def stop_job(job_id: int) -> dict:
         raise HTTPException(status_code=409, detail="そのジョブは送出中ではありません")
     await job_runner.stop()
     return {"stopped": True, "job_id": job_id}
+
+
+@app.patch("/api/jobs/{job_id}/sync")
+async def change_sync(job_id: int, req: SyncOffset) -> dict:
+    """送出を止めずに、映像と音声のズレを変える。
+
+    返すのは「受け付けた」時点の状態。実際に効いたことは FFmpeg の返事で確かめ、
+    SSE の `sync` イベントで知らせる。
+    """
+    job_runner = get_runner()
+    if job_runner.current_job_id != job_id or not job_runner.is_running():
+        raise HTTPException(status_code=409, detail="そのジョブは送出中ではありません")
+    try:
+        return await job_runner.set_sync_offset(req.offset_ms)
+    except runner.SyncDisabled as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/jobs/{job_id}/snapshot.jpg")

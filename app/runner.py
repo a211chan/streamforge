@@ -21,11 +21,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import procutil
+from . import avsync, procutil
 from .command import SnapshotSpec, build_command, to_shell
 from .config import Config
 from .errors import ProgressHealth, diagnose_line
-from .models import EncodeSettings, JobCreate, OverlaySettings, SourceSpec
+from .models import EncodeSettings, JobCreate, OverlaySettings, SourceSpec, SyncSettings
 from .secrets import redact
 
 LOG_BUFFER_LINES = 500
@@ -137,6 +137,10 @@ class JobBusy(Exception):
     """すでに送出中。"""
 
 
+class SyncDisabled(Exception):
+    """同期ズラしを有効にせずに始めたジョブ。"""
+
+
 class JobRunner:
     def __init__(self, conn: sqlite3.Connection, cfg: Config) -> None:
         self.conn = conn
@@ -168,6 +172,10 @@ class JobRunner:
         self._video_window.clear()
         self._job_started_at = time.monotonic()
         self._last_sample_store = 0.0
+        self._sync: avsync.SyncController | None = None
+        self._built_offset_ms = 0    # いまのコマンドに入れたズレ
+        # この時刻までは映像の進みを判定に使わない（ズレを変えた直後）
+        self._sync_settle_until = 0.0
         # 「プロセスは死んでいるが再接続待ち」の間も稼働中として扱う。
         # ここを落とすと、待っている間に停止できず running のまま残る
         self._active = False
@@ -239,6 +247,7 @@ class JobRunner:
             # セルフプレビューの絵が出る条件か（passthrough や無効時は出ない）
             "snapshot_enabled": self.is_running() and self._snapshot_spec() is not None,
             "progress": self._last_progress,
+            "sync": self._sync.as_dict() if self._sync else None,
             "log": list(self._log_buffer),
             "diagnoses": [
                 {"key": k, "message": m, "severity": "warning", "resolved": False}
@@ -337,6 +346,7 @@ class JobRunner:
             "display_url": display_url,
             "encode": encode,
             "overlay": overlay or spec.overlay,
+            "sync": spec.sync,
             "font_path": font_path,
             "duration": duration,
             "bearer_token": bearer_token,
@@ -356,8 +366,8 @@ class JobRunner:
             """INSERT INTO jobs
                (protocol, target_url, target_label, source_json, encode_json, overlay_json,
                 duration_sec, auto_restart, status, started_at, resolved_command,
-                target_id, template_id)
-               VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?)""",
+                target_id, template_id, sync_json)
+               VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?)""",
             (
                 protocol,
                 display_url,
@@ -371,6 +381,7 @@ class JobRunner:
                 command_str,
                 target_id,
                 template_id,
+                spec.sync.model_dump_json(),
             ),
         )
         self.conn.commit()
@@ -382,7 +393,7 @@ class JobRunner:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=self._stdin_mode(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 **procutil.spawn_kwargs(),   # プロセスグループを分離する
@@ -424,6 +435,7 @@ class JobRunner:
         )
         self.conn.commit()
 
+        self._reset_sync()
         self._spawn(self._pump_progress(proc.stdout))
         self._spawn(self._pump_logs(proc.stderr))
         self._finalize_task = self._spawn(self._wait_and_finalize(proc, job_id))
@@ -465,6 +477,7 @@ class JobRunner:
 
     def _build_argv(self, duration: int | None) -> list[str]:
         c = self._ctx
+        self._built_offset_ms = c["sync"].offset_ms
         return build_command(
             ffmpeg_path=self.cfg.ffmpeg_path,
             protocol=c["protocol"],
@@ -480,7 +493,89 @@ class JobRunner:
             bearer_token=c.get("bearer_token", ""),
             webrtc_delivery=c.get("webrtc_delivery", False),
             snapshot=self._snapshot_spec(),
+            sync=c["sync"],
         )
+
+    # ------------------------------------------------------ 同期ズラし
+
+    def _stdin_mode(self) -> int:
+        """同期ズラしのときだけ標準入力をつなぐ。送出中の操作口になる。"""
+        enabled = self._ctx["sync"].enabled
+        return asyncio.subprocess.PIPE if enabled else asyncio.subprocess.DEVNULL
+
+    def _reset_sync(self) -> None:
+        """プロセスを立てた直後に呼ぶ。コマンドに入れた値が初期値になる。
+
+        コマンドを組んでから起動し終えるまでに変更が届くことがある。その分は
+        「適用済み」とせず、フレームが出始めてから送る。
+        """
+        sync: SyncSettings = self._ctx["sync"]
+        self._sync = None
+        if sync.enabled and self._target_fps:
+            self._sync = avsync.SyncController(self._built_offset_ms, int(self._target_fps))
+            self._sync.request(sync.offset_ms, time.monotonic())
+        self._sync_settle_until = 0.0
+        self._emit_sync()
+
+    def _emit_sync(self) -> None:
+        if self._sync:
+            self._emit("sync", self._sync.as_dict())
+
+    async def set_sync_offset(self, offset_ms: int) -> dict[str, Any]:
+        """送出を止めずにズレを変える。"""
+        if self._sync is None:
+            raise SyncDisabled(
+                "このジョブは同期ズラしを有効にせずに始めたため、途中からはズラせません"
+            )
+        # 再接続で組み直すときも、いまの値を引き継ぐ
+        self._ctx["sync"] = self._ctx["sync"].model_copy(update={"offset_ms": offset_ms})
+        if self.is_reconnecting():
+            self._sync = avsync.SyncController(offset_ms, self._sync.fps)
+        else:
+            await self._write_sync(self._sync.request(offset_ms, time.monotonic()))
+        self._emit_sync()
+        return self._sync.as_dict()
+
+    async def _write_sync(self, commands: str) -> None:
+        stdin = self._proc.stdin if self._proc else None
+        if not commands or stdin is None:
+            return
+        # 終了と行き違いになることがある。その場合は時間切れか終了処理が拾う
+        with contextlib.suppress(OSError):
+            stdin.write(commands.encode("ascii"))
+            await stdin.drain()
+
+    async def _observe_sync(self, line: str) -> None:
+        """FFmpeg の返事を見て、効いたことを確かめてから「適用」と記録する。"""
+        if self._sync is None:
+            return
+        before = self._sync.applied_ms
+        applied, commands = self._sync.on_line(line, time.monotonic())
+        if applied is None:
+            return
+        await self._write_sync(commands)
+        self._settle_after(before, applied)
+        message = f"{avsync.describe(before)} → {avsync.describe(applied)}"
+        self._store_event("sync", key="av_offset", message=message)
+        self._log(f"[streamforge] 映像と音声のズレを変更 — {message}")
+        self._emit_sync()
+
+    def _settle_after(self, before_ms: int, after_ms: int) -> None:
+        """映像の遅延を縮めると、縮めた分だけフレームの生成が止まる。
+
+        先に作ってあった分を送っているだけで、送出は止まっていない。ここで
+        「映像が出ていません」と鳴らすと誤報になるので、落ち着くまで判定を休む。
+        """
+        self._sync_settle_until = (
+            time.monotonic() + abs(after_ms - before_ms) / 1000 + RATE_WINDOW_SAMPLES
+        )
+
+    def _check_sync_timeout(self) -> None:
+        if self._sync and self._sync.check_timeout(time.monotonic()):
+            self._store_event("sync_failed", key="av_offset", severity="warning",
+                              message=self._sync.error)
+            self._log(f"[streamforge] {self._sync.error}")
+            self._emit_sync()
 
     def _remaining_duration(self) -> int | None:
         """再接続後の残り時間。指定した長さの2倍流れてしまうのを防ぐ。"""
@@ -554,6 +649,9 @@ class JobRunner:
             return None
 
         now = time.monotonic()
+        if now < self._sync_settle_until:
+            self._video_window.clear()
+            return None
         # 再接続やループでフレーム番号が巻き戻ったら窓を捨てる
         if self._video_window and frame < self._video_window[-1][1]:
             self._video_window.clear()
@@ -584,6 +682,8 @@ class JobRunner:
         out = progress.get("out_time_sec")
         if not target or not frame or out is None:
             return None
+        if self._sync and self._sync.target_ms:
+            return None   # わざと付けた差が混ざり、遅れとして読めなくなる
         return round(out - frame / target, 1)
 
     def _store_sample(self, progress: dict) -> None:
@@ -714,12 +814,17 @@ class JobRunner:
                 self._emit("progress", self._last_progress)
                 self._store_sample(self._last_progress)
                 self._heartbeat(self._last_progress)
+                if self._sync and self._last_progress["frame"]:
+                    await self._write_sync(self._sync.mark_ready(time.monotonic()))
+                self._check_sync_timeout()
+                block = {}
+                if time.monotonic() < self._sync_settle_until:
+                    continue
                 found, resolved = self._health.observe(self._last_progress)
                 for item in found:
                     self._report(item)
                 for key in resolved:
                     self._clear(key)
-                block = {}
 
     async def _pump_logs(self, stream: asyncio.StreamReader | None) -> None:
         if stream is None:
@@ -735,6 +840,9 @@ class JobRunner:
                 values=self._secrets,
             )
             if not line:
+                continue
+            if self._sync and self._sync.is_chatter(line):
+                await self._observe_sync(line)
                 continue
             # ファイルには必ず全行残し、画面へ流す分だけ間引く
             if self._log_file:
@@ -798,6 +906,7 @@ class JobRunner:
                 self._log_file.close()
                 self._log_file = None
             self._proc = None
+            self._sync = None
             self._clear_snapshot()
 
         self._emit("status", {"job_id": job_id, "status": status, "exit_code": code, "error": error})
@@ -854,7 +963,7 @@ class JobRunner:
             argv = self._build_argv(self._remaining_duration())
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=self._stdin_mode(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 **procutil.spawn_kwargs(),
@@ -881,6 +990,7 @@ class JobRunner:
         )
         self.conn.commit()
 
+        self._reset_sync()
         self._spawn(self._pump_progress(proc.stdout))
         self._spawn(self._pump_logs(proc.stderr))
         self._finalize_task = self._spawn(self._wait_and_finalize(proc, job_id))
