@@ -130,10 +130,11 @@
 
           <div id="src-opts" class="src-opts">
             <label class="field inline hidden" id="opt-pattern"><span>テストパターン</span>
-              <select id="pattern"><option>testsrc2</option><option>smptebars</option></select>
+              <select id="pattern"><option>testsrc2</option><option>smptebars</option>
+                <option value="syncflash">光と音（同期の確認）</option></select>
             </label>
             <label class="field inline checkbox hidden" id="opt-tone">
-              <input id="tone" type="checkbox"><span>音声（1kHzトーン）を含める</span></label>
+              <input id="tone" type="checkbox"><span>テスト音を含める</span></label>
             <label class="field inline hidden" id="opt-prebuffer"><span>素材の先読み (秒 / 0=なし)</span>
               <input id="prebuffer" type="number" min="0" max="60"
                      title="ライブHLSをライブ端より手前から読み、素材が一瞬詰まってもエンコードが途切れないようにします">
@@ -201,7 +202,8 @@
                 <input id="sync-offset" type="number" min="-5000" max="5000" step="10" value="0"></label>
             </div>
             <p class="muted">＋は音声が後ろ、−は音声が先行（映像を後ろへ送ります）。
-              有効にして始めると、<b>送出中も止めずに変えられます</b>。</p>
+              有効にして始めると、<b>送出中も止めずに変えられます</b>。
+              ズレを目と耳で確かめるなら、②ソースのテストパターンを「光と音」にしてください。</p>
           </details>
         </div>
       </div>
