@@ -10,7 +10,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import avsync
+from . import avsync, syncpattern
 from .models import EncodeSettings, OverlaySettings, SourceSpec, SyncSettings
 from .overlay import build_filters
 
@@ -131,8 +131,12 @@ def build_input_args(
 def _testsrc_input(
     source: SourceSpec, enc: EncodeSettings, pacing: bool = True
 ) -> list[str]:
+    tone = f"sine=frequency=1000:sample_rate={enc.samplerate}"
     if source.pattern == "smptebars":
         video = f"smptebars=size={enc.width}x{enc.height}:rate={enc.fps}"
+    elif source.pattern == "syncflash":
+        video = syncpattern.video_graph(enc.width, enc.height, enc.fps)
+        tone = syncpattern.audio_graph(enc.samplerate)
     else:
         video = f"testsrc2=size={enc.width}x{enc.height}:rate={enc.fps}"
 
@@ -141,7 +145,7 @@ def _testsrc_input(
     pace = _pacing_input_args(source, enc, pacing)
     args = pace + ["-f", "lavfi", "-i", video]
     if source.with_tone:
-        args += pace + ["-f", "lavfi", "-i", f"sine=frequency=1000:sample_rate={enc.samplerate}"]
+        args += pace + ["-f", "lavfi", "-i", tone]
     return args
 
 

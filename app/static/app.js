@@ -132,6 +132,11 @@ function readSource() {
   return { type: 'testsrc', pattern: $('pattern').value, with_tone: $('tone').checked };
 }
 
+const PATTERN_NOTES = {
+  syncflash: '1秒ごとに光と音が同時に出ます。音が鳴った瞬間の針の位置がズレの量です'
+    + '（目盛り1つ＝100ms、右なら音声が後ろ）。10秒ごとの赤い光は、高い音と対になります。',
+};
+
 function onSourceTypeChange() {
   const type = el.srcType.value;
   el.srcFile.classList.toggle('hidden', type !== 'file');
@@ -154,7 +159,7 @@ function onSourceTypeChange() {
       'カタログ以外のURLを使う場合、<strong>その配信の利用規約の確認は利用者の責任</strong>です。'
       + '自動再接続は http(s) 入力でのみ働きます。';
   } else {
-    el.srcNote.textContent = '';
+    el.srcNote.textContent = PATTERN_NOTES[$('pattern').value] || '';
   }
   updateStartButton();
 }
@@ -725,6 +730,7 @@ function sourceSummary(src) {
     const pre = src.prebuffer_sec ? ` ／ 先読み ${src.prebuffer_sec}秒` : '';
     return `${SOURCE_LABELS.live_url} ${src.url || ''}${pre}`.trim();
   }
+  if (src.pattern === 'syncflash') return `光と音（同期の確認）${src.with_tone ? '' : '（無音）'}`;
   return `${src.pattern || 'testsrc2'}${src.with_tone ? ' ＋1kHzトーン' : '（無音）'}`;
 }
 
@@ -1280,6 +1286,7 @@ el.preview.addEventListener('click', previewCommand);
 el.bench.addEventListener('click', runBenchmark);
 el.test.addEventListener('click', runConnectionTest);
 el.srcType.addEventListener('change', () => { lastFinishedJobId = null; onSourceTypeChange(); });
+$('pattern').addEventListener('change', onSourceTypeChange);
 $('duration').addEventListener('input', updateDurationNote);
 el.srcCatalog.addEventListener('change', () => {
   if (!el.srcCatalog.value) return;

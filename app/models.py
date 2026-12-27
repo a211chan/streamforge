@@ -97,7 +97,7 @@ class SourceSpec(BaseModel):
     type: Literal["testsrc", "file", "live_url"] = "testsrc"
 
     # testsrc
-    pattern: Literal["testsrc2", "smptebars"] = "testsrc2"
+    pattern: Literal["testsrc2", "smptebars", "syncflash"] = "testsrc2"
     with_tone: bool = True
 
     # file — media_dir からの相対パス。絶対パスは受け付けない

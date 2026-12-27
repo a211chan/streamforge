@@ -464,7 +464,7 @@ def _check_sync(encode: EncodeSettings, source: SourceSpec, sync: SyncSettings) 
     if source.type == "testsrc" and not source.with_tone:
         raise HTTPException(
             status_code=400,
-            detail="音声が無いので同期をズラせません。「音声（1kHzトーン）を含める」を入れてください",
+            detail="音声が無いので同期をズラせません。「テスト音を含める」を入れてください",
         )
 
 
